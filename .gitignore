@@ -1,6 +1,9 @@
 checkpoints/
 models/
 data/
+artifacts/
+logs/
 *.pt
 *.bin
 *.ckpt
+*.safetensors
