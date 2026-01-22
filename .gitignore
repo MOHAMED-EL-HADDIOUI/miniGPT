@@ -1,0 +1,6 @@
+checkpoints/
+models/
+data/
+*.pt
+*.bin
+*.ckpt
