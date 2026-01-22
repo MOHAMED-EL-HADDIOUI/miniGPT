@@ -1,0 +1,41 @@
+from setuptools import setup, find_packages
+
+setup(
+    name="minigpt",
+    version="2.0.0",
+    description="A professional GPT-style transformer language model implementation",
+    long_description=open("README.md").read() if os.path.exists("README.md") else "",
+    long_description_content_type="text/markdown",
+    author="Abdelkader Hazerchi",
+    packages=find_packages(),
+    python_requires=">=3.8",
+    install_requires=[
+        "torch>=2.0.0",
+        "tokenizers>=0.15.0",
+        "pyyaml>=6.0",
+        "tqdm>=4.66.0",
+        "numpy>=1.24.0",
+        "tensorboard>=2.14.0",
+        "streamlit>=1.28.0",
+        "fastapi>=0.104.0",
+        "uvicorn>=0.24.0",
+        "pytest>=7.4.0",
+        "pytest-cov>=4.1.0",
+        "scikit-learn>=1.3.0",
+    ],
+    extras_require={
+        "dev": ["pytest", "pytest-cov", "black", "isort", "mypy"],
+    },
+    classifiers=[
+        "Development Status :: 4 - Beta",
+        "Intended Audience :: Developers",
+        "Intended Audience :: Science/Research",
+        "License :: OSI Approved :: MIT License",
+        "Programming Language :: Python :: 3",
+        "Programming Language :: Python :: 3.8",
+        "Programming Language :: Python :: 3.9",
+        "Programming Language :: Python :: 3.10",
+        "Programming Language :: Python :: 3.11",
+        "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    ],
+)
