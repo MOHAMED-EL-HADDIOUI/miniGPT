@@ -1,4 +1,17 @@
-# MiniGPT - Professional GPT Implementation
+<p align="center">
+  <img src="assets/logo.svg" alt="MiniGPT Logo" width="120">
+</p>
+
+<h1 align="center">MiniGPT - Professional GPT Implementation</h1>
+
+<p align="center">
+  <a href="https://github.com/MOHAMED-EL-HADDIOUI/miniGPT">
+    <img src="https://img.shields.io/badge/GitHub-MOHAMED--EL--HADDIOUI/miniGPT-181717?style=for-the-badge&logo=github&logoColor=white" alt="GitHub">
+  </a>
+  <a href="https://www.linkedin.com/in/mohamed-el-haddioui-ba8ba8170/">
+    <img src="https://img.shields.io/badge/LinkedIn-Mohamed_El_Haddioui-0A66C2?style=for-the-badge&logo=linkedin&logoColor=white" alt="LinkedIn">
+  </a>
+</p>
 
 A professionally organized and engineered implementation of GPT-style transformer language models built for research, experimentation, and production deployment.
 
@@ -81,7 +94,7 @@ miniGPT/
 
 ```bash
 # Clone the repository
-git clone https://github.com/yourusername/minigpt.git
+git clone https://github.com/MOHAMED-EL-HADDIOUI/miniGPT.git
 cd minigpt
 
 # Create virtual environment

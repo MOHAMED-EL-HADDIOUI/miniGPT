@@ -22,6 +22,7 @@ setup(
         "pytest>=7.4.0",
         "pytest-cov>=4.1.0",
         "scikit-learn>=1.3.0",
+        "vllm>=0.2.2",
     ],
     extras_require={
         "dev": ["pytest", "pytest-cov", "black", "isort", "mypy"],

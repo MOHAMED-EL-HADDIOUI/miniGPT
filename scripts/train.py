@@ -9,6 +9,8 @@ import sys
 import argparse
 import torch
 import torch.nn as nn
+import torch.distributed as dist
+from torch.nn.parallel import DistributedDataParallel as DDP
 from pathlib import Path
 import logging
 
@@ -57,22 +59,38 @@ def parse_arguments():
     parser.add_argument("--seed", type=int, help="Random seed")
     parser.add_argument("--resume-from", type=str, help="Path to checkpoint to resume from")
     
+    # Distributed training
+    parser.add_argument("--distributed", action="store_true", help="Enable distributed training")
+    
     return parser.parse_args()
 
 
-def setup_environment(config):
+def setup_distributed():
+    """Setup distributed training environment."""
+    if not dist.is_available():
+        raise RuntimeError("Distributed training is not available.")
+    
+    dist.init_process_group(backend="nccl")
+    
+    rank = dist.get_rank()
+    world_size = dist.get_world_size()
+    
+    return rank, world_size
+
+
+def setup_environment(config, rank=0):
     """Setup training environment."""
     # Set random seeds
     import random
     import numpy as np
     
-    random.seed(config.seed)
-    np.random.seed(config.seed)
-    torch.manual_seed(config.seed)
+    random.seed(config.seed + rank)
+    np.random.seed(config.seed + rank)
+    torch.manual_seed(config.seed + rank)
     
     if config.training.device.startswith("cuda") and torch.cuda.is_available():
-        torch.cuda.manual_seed(config.seed)
-        torch.cuda.manual_seed_all(config.seed)
+        torch.cuda.manual_seed(config.seed + rank)
+        torch.cuda.manual_seed_all(config.seed + rank)
         torch.backends.cudnn.deterministic = True
         torch.backends.cudnn.benchmark = False
     
@@ -82,18 +100,19 @@ def setup_environment(config):
         experiment_name=config.experiment.experiment_name,
     )
     
-    # Setup experiment tracking
-    init_tracking(
-        experiment_name=config.experiment.experiment_name,
-        config=config.to_dict(),
-        use_wandb=config.experiment.use_wandb,
-        use_tensorboard=config.experiment.use_tensorboard,
-    )
+    # Setup experiment tracking (only on rank 0)
+    if rank == 0:
+        init_tracking(
+            experiment_name=config.experiment.experiment_name,
+            config=config.to_dict(),
+            use_wandb=config.experiment.use_wandb,
+            use_tensorboard=config.experiment.use_tensorboard,
+        )
     
     return logger
 
 
-def prepare_data(config):
+def prepare_data(config, rank=0, world_size=1):
     """Prepare training data and tokenizer."""
     logger = logging.getLogger(__name__)
     
@@ -106,31 +125,41 @@ def prepare_data(config):
     if not text_files:
         raise FileNotFoundError(f"No .txt files found in {data_folder}")
     
-    logger.info(f"Found {len(text_files)} text files")
+    if rank == 0:
+        logger.info(f"Found {len(text_files)} text files")
     
-    # Load or create tokenizer
-    if config.data.tokenizer_path and Path(config.data.tokenizer_path).exists():
-        logger.info(f"Loading tokenizer from {config.data.tokenizer_path}")
-        tokenizer = TokenizerBuilder.load_tokenizer(config.data.tokenizer_path)
-    else:
-        logger.info("Creating and training new tokenizer")
-        tokenizer = TokenizerBuilder.create_bpe_tokenizer(
-            vocab_size=config.data.tokenizer_vocab_size,
-            min_frequency=config.data.min_frequency,
-            special_tokens=config.data.special_tokens,
-        )
-        
-        # Train tokenizer
-        tokenizer = TokenizerBuilder.train_tokenizer(
-            texts=[str(f) for f in text_files],
-            tokenizer=tokenizer,
-            output_path=str(data_folder / "tokenizer.json"),
-        )
-        
-        logger.info(f"Tokenizer trained and saved to {data_folder / 'tokenizer.json'}")
+    # Load or create tokenizer (only on rank 0)
+    if rank == 0:
+        if config.data.tokenizer_path and Path(config.data.tokenizer_path).exists():
+            logger.info(f"Loading tokenizer from {config.data.tokenizer_path}")
+            tokenizer = TokenizerBuilder.load_tokenizer(config.data.tokenizer_path)
+        else:
+            logger.info("Creating and training new tokenizer")
+            tokenizer = TokenizerBuilder.create_bpe_tokenizer(
+                vocab_size=config.data.tokenizer_vocab_size,
+                min_frequency=config.data.min_frequency,
+                special_tokens=config.data.special_tokens,
+            )
+            
+            # Train tokenizer
+            tokenizer = TokenizerBuilder.train_tokenizer(
+                texts=[str(f) for f in text_files],
+                tokenizer=tokenizer,
+                output_path=str(data_folder / "tokenizer.json"),
+            )
+            
+            logger.info(f"Tokenizer trained and saved to {data_folder / 'tokenizer.json'}")
     
+    # Synchronize all processes to ensure tokenizer is created before loading
+    if world_size > 1:
+        dist.barrier()
+        
+    tokenizer_path = config.data.tokenizer_path or str(data_folder / "tokenizer.json")
+    tokenizer = TokenizerBuilder.load_tokenizer(tokenizer_path)
+
     # Create dataset
-    logger.info("Creating dataset...")
+    if rank == 0:
+        logger.info("Creating dataset...")
     dataset = DatasetFactory.create_from_files(
         file_paths=[str(f) for f in text_files],
         tokenizer=tokenizer,
@@ -145,12 +174,13 @@ def prepare_data(config):
         seed=config.data.seed,
     )
     
-    logger.info(f"Dataset created: {len(train_dataset)} train, {len(val_dataset)} val samples")
+    if rank == 0:
+        logger.info(f"Dataset created: {len(train_dataset)} train, {len(val_dataset)} val samples")
     
     return train_dataset, val_dataset, tokenizer
 
 
-def create_model(config, tokenizer):
+def create_model(config, tokenizer, rank=0):
     """Create model instance."""
     logger = logging.getLogger(__name__)
     
@@ -170,20 +200,22 @@ def create_model(config, tokenizer):
         ff_expansion_factor=config.model.ff_expansion_factor,
     )
     
-    logger.info(f"Model created with {model.get_num_parameters():,} parameters")
+    if rank == 0:
+        logger.info(f"Model created with {model.get_num_parameters():,} parameters")
     
     return model
 
 
-def create_data_loaders(config, train_dataset, val_dataset):
+def create_data_loaders(config, train_dataset, val_dataset, train_sampler=None):
     """Create data loaders."""
     train_loader = create_dataloader(
         train_dataset,
         batch_size=config.training.batch_size,
-        shuffle=True,
+        shuffle=train_sampler is None,
         num_workers=config.training.num_workers,
         pin_memory=config.training.pin_memory,
         drop_last=True,
+        sampler=train_sampler,
     )
     
     val_loader = create_dataloader(
@@ -198,7 +230,7 @@ def create_data_loaders(config, train_dataset, val_dataset):
     return train_loader, val_loader
 
 
-def create_trainer(config, model, train_loader, val_loader, tokenizer):
+def create_trainer(config, model, train_loader, val_loader, tokenizer, rank=0):
     """Create trainer instance."""
     # Create optimizer
     if config.training.optimizer.lower() == "adamw":
@@ -241,6 +273,7 @@ def create_trainer(config, model, train_loader, val_loader, tokenizer):
         scheduler=scheduler,
         config=config,
         tokenizer=tokenizer,
+        rank=rank,
     )
     
     return trainer
@@ -251,6 +284,11 @@ def main():
     # Parse arguments
     args = parse_arguments()
     
+    rank = 0
+    world_size = 1
+    if args.distributed:
+        rank, world_size = setup_distributed()
+
     # Load configuration
     config_overrides = {}
     
@@ -288,49 +326,68 @@ def main():
     )
     
     # Setup environment
-    logger = setup_environment(config)
+    logger = setup_environment(config, rank)
     
     try:
         # Save configuration
-        config_save_path = Path(config.training.checkpoint_dir) / f"{config.experiment.experiment_name}_config.yaml"
-        config_save_path.parent.mkdir(parents=True, exist_ok=True)
-        save_config_to_file(config, str(config_save_path))
-        logger.info(f"Configuration saved to {config_save_path}")
+        if rank == 0:
+            config_save_path = Path(config.training.checkpoint_dir) / f"{config.experiment.experiment_name}_config.yaml"
+            config_save_path.parent.mkdir(parents=True, exist_ok=True)
+            save_config_to_file(config, str(config_save_path))
+            logger.info(f"Configuration saved to {config_save_path}")
         
         # Prepare data
-        train_dataset, val_dataset, tokenizer = prepare_data(config)
+        train_dataset, val_dataset, tokenizer = prepare_data(config, rank, world_size)
         
         # Create model
-        model = create_model(config, tokenizer)
+        model = create_model(config, tokenizer, rank)
         
         # Move model to device
-        device = torch.device(config.training.device if torch.cuda.is_available() else "cpu")
+        device = torch.device(f"cuda:{rank}" if torch.cuda.is_available() else "cpu")
         model = model.to(device)
-        logger.info(f"Model moved to {device}")
-        
+        if rank == 0:
+            logger.info(f"Model moved to {device}")
+
+        if args.distributed:
+            model = DDP(model, device_ids=[rank])
+
         # Create data loaders
-        train_loader, val_loader = create_data_loaders(config, train_dataset, val_dataset)
+        train_sampler = None
+        if args.distributed:
+            train_sampler = torch.utils.data.distributed.DistributedSampler(
+                train_dataset, num_replicas=world_size, rank=rank
+            )
+        
+        train_loader, val_loader = create_data_loaders(config, train_dataset, val_dataset, train_sampler)
         
         # Create trainer
-        trainer = create_trainer(config, model, train_loader, val_loader, tokenizer)
+        trainer = create_trainer(config, model, train_loader, val_loader, tokenizer, rank)
         
         # Resume from checkpoint if specified
         if args.resume_from:
             trainer.load_checkpoint(args.resume_from)
-            logger.info(f"Resumed from checkpoint: {args.resume_from}")
+            if rank == 0:
+                logger.info(f"Resumed from checkpoint: {args.resume_from}")
         
         # Start training
-        logger.info("Starting training...")
+        if rank == 0:
+            logger.info("Starting training...")
         trainer.train()
         
-        logger.info("Training completed successfully!")
+        if rank == 0:
+            logger.info("Training completed successfully!")
         
     except KeyboardInterrupt:
-        logger.info("Training interrupted by user")
+        if rank == 0:
+            logger.info("Training interrupted by user")
         sys.exit(1)
     except Exception as e:
-        logger.exception(f"Training failed with error: {e}")
+        if rank == 0:
+            logger.exception(f"Training failed with error: {e}")
         sys.exit(1)
+    finally:
+        if args.distributed:
+            dist.destroy_process_group()
 
 
 if __name__ == "__main__":
